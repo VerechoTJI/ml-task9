@@ -508,10 +508,12 @@
                     y: point.y * finalScale + offsetY
                 }));
                 const commands = [];
+                // A continuous outline stays connected even when scaled sample points are far apart.
+                const hasMultipleSubpaths = (record.path.getAttribute("d").match(/[Mm]/g) || []).length > 1;
                 let previous = null;
                 const gapThreshold = Math.max(9, Math.hypot(boxWidth, boxHeight) / 45 * scale);
                 for (const point of points) {
-                    const separated = previous && Math.hypot(point.x - previous.x, point.y - previous.y) > gapThreshold;
+                    const separated = hasMultipleSubpaths && previous && Math.hypot(point.x - previous.x, point.y - previous.y) > gapThreshold;
                     commands.push(`${!previous || separated ? "M" : "L"} ${point.x.toFixed(3)} ${point.y.toFixed(3)}`);
                     previous = point;
                 }
