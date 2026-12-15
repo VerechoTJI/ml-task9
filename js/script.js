@@ -18,6 +18,7 @@
     const PAGE_SIZE = 100;
     
     const svgTextCache = new Map();
+    let repositoryCommit = "";
     
     // 建立分頁區域，放在字體展示區下方
     const paginationNav = document.createElement("nav");
@@ -56,7 +57,7 @@
     function githubRawUrl(path) {
         const { owner, repo } = getRepositoryInfo();
         const encodedPath = path.split("/").map(encodeURIComponent).join("/");
-        return `https://raw.githubusercontent.com/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/${encodeURIComponent(config.branch)}/${encodedPath}`;
+        return `https://raw.githubusercontent.com/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/${repositoryCommit}/${encodedPath}`;
     }
 
 
@@ -64,46 +65,41 @@
         const { owner, repo } = getRepositoryInfo();
         const branch = config.branch || "main";
     
-        const apiUrl =
-            `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/git/trees/${encodeURIComponent(branch)}?recursive=1`;
-    
-        console.log("開始搜尋 GitHub Repository：", apiUrl);
-    
-        try {
-            // 最多等待 15 秒，避免畫面一直卡住
-            const response = await fetch(apiUrl, {
-                headers: {
-                    "Accept": "application/vnd.github+json"
-                },
+        const apiRoot = `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`;
+        const signal = AbortSignal.timeout(15000);
+
+        async function readGitHub(path) {
+            const response = await fetch(apiRoot + path, {
+                headers: { Accept: "application/vnd.github+json" },
                 cache: "no-store",
-                signal: AbortSignal.timeout(15000)
+                signal
             });
-    
-            console.log("GitHub API HTTP 狀態：", response.status);
-    
+            if (response.status === 404) {
+                throw new Error(`找不到 GitHub Repository 或指定版本：${owner}/${repo}（${branch}）。`);
+            }
+            if (response.status === 403 || response.status === 429) {
+                throw new Error(`GitHub API 請求受限（${response.status}），請稍後再試。`);
+            }
             if (!response.ok) {
-                if (response.status === 404) {
-                    throw new Error(
-                        `找不到 Repository 或 branch：${owner}/${repo}/${branch}`
-                    );
-                }
-    
-                if (response.status === 403) {
-                    throw new Error(
-                        "GitHub API 請求受限（403），可能已達未登入 API 使用限制。"
-                    );
-                }
-    
                 throw new Error(`GitHub API 回應錯誤：HTTP ${response.status}`);
             }
-    
-            const data = await response.json();
-    
-            if (data.truncated) {
+            return response.json();
+        }
+
+        try {
+            const { sha: commit, commit: details } = await readGitHub(`/commits/${encodeURIComponent(branch)}`);
+            const tree = details?.tree?.sha;
+            const isSha = value => typeof value === "string" && /^[0-9a-f]{40}$/.test(value);
+            if (!isSha(commit) || !isSha(tree)) {
+                throw new Error("GitHub 回傳的提交或檔案樹版本無效。");
+            }
+
+            const data = await readGitHub(`/git/trees/${tree}?recursive=1`);
+            if (data.truncated || !Array.isArray(data.tree)) {
                 throw new Error("GitHub 回傳的檔案清單不完整。");
             }
-    
-            const allFiles = (data.tree || [])
+
+            const allFiles = data.tree
                 .filter(item => item.type === "blob")
                 .map(item => item.path);
             
@@ -127,7 +123,7 @@
                 );
             }
     
-            return { paths, fontPaths };
+            return { paths, fontPaths, commit };
     
         } catch (error) {
             if (error.name === "TimeoutError" || error.name === "AbortError") {
@@ -845,11 +841,12 @@
         try {
             if (!config) throw new Error("找不到 config.js，請確認它位於 index.html 同一層目錄。");
             setStatus("正在搜尋同一個 GitHub Repository 的 font_dataset…");
-        const { paths, fontPaths } = await getRepositoryFiles();
-        
-        await initFontSelector(fontPaths);
-        
-        pairedByCategory = buildPairs(paths);
+            const { paths, fontPaths, commit } = await getRepositoryFiles();
+            repositoryCommit = commit;
+
+            await initFontSelector(fontPaths);
+
+            pairedByCategory = buildPairs(paths);
             populateCategorySelect();
             setStatus(`找到 ${pairedByCategory.size} 種字體種類，正在載入展示內容…`);
             await loadSelectedCategory();
